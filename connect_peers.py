@@ -2,9 +2,10 @@
 """
 ⚡ LND Auto-Connect Peers
 Automatically discover and connect to top-ranking Lightning Network routing hubs from Mempool.space
-with built-in gossip rate-limiting and SBC / Raspberry Pi memory safeguards.
+with built-in gossip rate-limiting, multi-endpoint failover, and SBC / Raspberry Pi memory safeguards.
 
 Author: borocode
+Version: 1.1.0
 License: MIT
 """
 
@@ -16,9 +17,26 @@ import sys
 import time
 import urllib.request
 
+VERSION = "1.1.0"
+
+MEMPOOL_ENDPOINTS = [
+    "https://mempool.space",
+    "https://mempool.emzy.de",
+    "https://mempool.bisq.services"
+]
+
+HEADERS = {
+    "User-Agent": f"lnd-autoconnect-peers/{VERSION} (https://github.com/borocode/lnd-autoconnect-peers)"
+}
+
 def parse_arguments():
     parser = argparse.ArgumentParser(
         description="⚡ Auto-discover and connect to top Lightning Network routing hubs via LND."
+    )
+    parser.add_argument(
+        "-v", "--version",
+        action="version",
+        version=f"%(prog)s {VERSION}"
     )
     parser.add_argument(
         "-c", "--count",
@@ -45,6 +63,19 @@ def parse_arguments():
     )
     return parser.parse_args()
 
+def fetch_mempool_api(path, timeout=12):
+    """Fetches JSON from primary Mempool.space with automatic failover to mirror nodes."""
+    for host in MEMPOOL_ENDPOINTS:
+        url = f"{host}{path}"
+        try:
+            req = urllib.request.Request(url, headers=HEADERS)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if resp.status == 200:
+                    return json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            continue
+    return None
+
 def get_base_command(is_native, container_name):
     if is_native:
         return ["lncli"]
@@ -61,7 +92,7 @@ def main():
     base_cmd = get_base_command(args.native, args.container)
 
     print("==========================================================")
-    print("⚡ Auto-Discovering & Connecting to Top Lightning Peers")
+    print(f"⚡ LND Auto-Connect Peers (v{VERSION})")
     print("==========================================================")
     print(f"🔧 Runner: {' '.join(base_cmd)}")
     print(f"⏱️ Gossip pacing: {args.delay}s per peer | Target batch: {args.count}")
@@ -103,29 +134,28 @@ def main():
     except Exception as e:
         print(f"⚠️ Warning: Could not fetch active peers list: {e}")
 
-    # Step 2: Fetch ranking candidate pools from Mempool API
-    headers = {"User-Agent": "Mozilla/5.0 (lnd-autoconnect-peers)"}
+    # Step 2: Fetch ranking candidate pools from Mempool API (with mirrors)
     candidates = []
     seen_pubkeys = set()
 
-    ranking_endpoints = [
-        "https://mempool.space/api/v1/lightning/nodes/rankings/connectivity",
-        "https://mempool.space/api/v1/lightning/nodes/rankings/liquidity"
+    ranking_paths = [
+        "/api/v1/lightning/nodes/rankings/connectivity",
+        "/api/v1/lightning/nodes/rankings/liquidity"
     ]
 
-    print("🌐 Fetching top routing hubs from Mempool.space...", end=" ", flush=True)
-    for endpoint in ranking_endpoints:
-        try:
-            req = urllib.request.Request(endpoint, headers=headers)
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                for node in data:
-                    pk = node.get("publicKey")
-                    if pk and pk not in seen_pubkeys:
-                        seen_pubkeys.add(pk)
-                        candidates.append(node)
-        except Exception as e:
-            print(f"(err: {e})", end=" ", flush=True)
+    print("🌐 Fetching top routing hubs from Mempool Network...", end=" ", flush=True)
+    for path in ranking_paths:
+        data = fetch_mempool_api(path, timeout=15)
+        if data and isinstance(data, list):
+            for node in data:
+                pk = node.get("publicKey")
+                if pk and pk not in seen_pubkeys:
+                    seen_pubkeys.add(pk)
+                    candidates.append(node)
+
+    if not candidates:
+        print("\n❌ Failed to query Mempool API from all mirrors. Check internet connection.")
+        sys.exit(1)
 
     print(f"Loaded {len(candidates)} candidate hubs.")
 
@@ -151,23 +181,18 @@ def main():
 
         print(f"[{i:02d}/{target_count}] {alias[:22]:<22} ({channels} chans)...", end=" ", flush=True)
 
-        # Resolve public sockets
-        node_url = f"https://mempool.space/api/v1/lightning/nodes/{pubkey}"
+        # Resolve public sockets with fallback
         socket_addr = None
-        try:
-            n_req = urllib.request.Request(node_url, headers=headers)
-            with urllib.request.urlopen(n_req, timeout=6) as n_resp:
-                n_data = json.loads(n_resp.read().decode("utf-8"))
-                sockets = n_data.get("sockets") or ""
-                if sockets:
-                    socket_list = [s.strip() for s in sockets.split(",") if s.strip()]
-                    clearnet = [s for s in socket_list if not s.endswith(".onion:9735") and not s.endswith(".onion")]
-                    if clearnet:
-                        socket_addr = clearnet[0]
-                    elif socket_list:
-                        socket_addr = socket_list[0]
-        except Exception:
-            pass
+        node_data = fetch_mempool_api(f"/api/v1/lightning/nodes/{pubkey}", timeout=6)
+        if node_data:
+            sockets = node_data.get("sockets") or ""
+            if sockets:
+                socket_list = [s.strip() for s in sockets.split(",") if s.strip()]
+                clearnet = [s for s in socket_list if not s.endswith(".onion:9735") and not s.endswith(".onion")]
+                if clearnet:
+                    socket_addr = clearnet[0]
+                elif socket_list:
+                    socket_addr = socket_list[0]
 
         if not socket_addr:
             print("⚠️ No public socket")
