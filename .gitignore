@@ -3,3 +3,14 @@ __pycache__/
 *$py.class
 .env
 .DS_Store
+
+# Local secret hygiene
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*credentials*
+*secrets*
