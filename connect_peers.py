@@ -103,7 +103,7 @@ def main():
     for attempt in range(15):
         try:
             cmd = base_cmd + ["getinfo"]
-            proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=8)
+            proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
             if proc.returncode == 0 and "identity_pubkey" in proc.stdout:
                 lnd_ready = True
                 print("🟢 LND is active and unlocked!")
@@ -125,7 +125,7 @@ def main():
     already_connected = set()
     try:
         cmd = base_cmd + ["listpeers"]
-        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
         if proc.returncode == 0:
             peers_data = json.loads(proc.stdout)
             for p in peers_data.get("peers", []):
@@ -234,7 +234,7 @@ def main():
     final_peer_count = len(already_connected) + success_count
     try:
         cmd = base_cmd + ["listpeers"]
-        p_check = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=8)
+        p_check = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
         if p_check.returncode == 0:
             final_peer_count = len(json.loads(p_check.stdout).get("peers", []))
     except Exception:
